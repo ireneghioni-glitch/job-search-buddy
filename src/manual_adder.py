@@ -13,20 +13,14 @@ Usage:
 """
 
 import argparse
-import re
 from datetime import datetime
 import requests
 from bs4 import BeautifulSoup
 
 from paths import ensure_profile
+from job_models import JobPosting
+from job_writer import save_job
 
-def sanitize_filename(name: str, max_length: int = 80) -> str:
-    name = re.sub(r'[<>:"/\\|?*]', "-", name)
-    name = re.sub(r"\s+", " ", name).strip().replace(" ", "_")
-    name = name.rstrip(". ")
-    if len(name) > max_length:
-        name = name[:max_length].rstrip("._- ")
-    return name or "unknown"
 
 def fetch_url_text(url: str) -> str:
     """Attempt to fetch and clean text from a URL."""
@@ -98,39 +92,29 @@ def main():
         print("[ERROR] Descrizione vuota. Annullamento.")
         return
 
-    # Assemble the standard format
-    timestamp = datetime.now().strftime("%Y%m%d")
-    full_text = (
-        f"Title: {title}\n"
-        f"Company: {company}\n"
-        f"Location: {location}\n"
-        f"URL: {url}\n"
-        f"Posted: {timestamp}\n"
-        f"Site: {site_name}\n"
-        f"Search query: manual_addition\n"
-        + "-" * 40 + "\n\n"
-        + description
+    job = JobPosting(
+        title=title,
+        company=company,
+        location=location,
+        url=url,
+        description=description,
+        source=site_name,
+        posted_at=datetime.now().strftime("%Y-%m-%d"),
+        query="manual_addition",
     )
 
-    filename = f"{timestamp}_{sanitize_filename(company)}_{sanitize_filename(title)}.txt"
-    filepath = jobs_dir / filename
-
-    # Handle long filenames
-    if len(str(filepath)) > 250:
-        filename = f"{timestamp}_{sanitize_filename(company)[:30]}_{sanitize_filename(title)[:30]}.txt"
-        filepath = jobs_dir / filename
-
-    if filepath.exists():
-        print(f"\n[WARN] File already exists: {filename}")
-        overwrite = input("Vuoi sovrascriverlo? (y/n): ").strip().lower()
+    path = save_job(job, jobs_dir)
+    if path is None:
+        overwrite = input("File già esistente. Sovrascriverlo? (y/n): ").strip().lower()
         if overwrite != 'y':
             print("Annullamento.")
             return
+        path = save_job(job, jobs_dir, overwrite=True)
 
-    filepath.write_text(full_text, encoding="utf-8")
-    print(f"\n[SUCCESS] Annuncio salvato in: {filepath.name}")
+    print(f"\n[SUCCESS] Annuncio salvato in: {path.name}")
     print("Ora puoi lanciare l'analisi con:")
-    print(f"python3 src/analyze_all.py --profile {args.profile} --filter \"{sanitize_filename(company)[:10]}\" --extra-files 02_experiences.md 06_cv_master.md")
+    print(f"python3 src/analyze_all.py --profile {args.profile}")
+
 
 if __name__ == "__main__":
     main()

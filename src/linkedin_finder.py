@@ -10,7 +10,6 @@ scrolling, and fallback CSS selectors.
 import argparse
 import random
 import time
-from pathlib import Path
 from datetime import datetime
 
 from selenium import webdriver
@@ -23,6 +22,10 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException
 from webdriver_manager.chrome import ChromeDriverManager
 
 from paths import ensure_profile
+from job_models import JobPosting
+from job_writer import save_job
+from job_filters import rejection_reason
+
 
 # --- BRAVE path on MAC ---
 # Se Brave è installato diversamente, aggiorna questo percorso.
@@ -74,37 +77,6 @@ def find_element_with_fallback(driver, selectors, parent=None):
         except NoSuchElementException:
             continue
     return None
-
-def save_job(job_data, jobs_dir: Path):
-    """Salva un annuncio nel formato standard .txt."""
-    title = job_data.get("title", "Unknown")
-    company = job_data.get("company", "Unknown")
-    location = job_data.get("location", "")
-    url = job_data.get("url", "")
-    description = job_data.get("description", "No description available.")
-    site = "linkedin"
-    posted = datetime.now().strftime("%Y-%m-%d")
-
-    full_text = (
-        f"Title: {title}\n"
-        f"Company: {company}\n"
-        f"Location: {location}\n"
-        f"URL: {url}\n"
-        f"Posted: {posted}\n"
-        f"Site: {site}\n"
-        f"Search query: linkedin_manual\n"
-        + "-" * 40 + "\n\n"
-        + description
-    )
-
-    timestamp = datetime.now().strftime("%Y%m%d")
-    filename = f"{timestamp}_{company}_{title}.txt".replace(" ", "_").replace("/", "-")
-    filepath = jobs_dir / filename
-
-    if filepath.exists():
-        return False
-    filepath.write_text(full_text, encoding="utf-8")
-    return True
 
 def main():
     parser = argparse.ArgumentParser(description="LinkedIn Scraper with Selenium + Brave.")
@@ -196,15 +168,25 @@ def main():
                 # Qui usiamo un approccio generico.
                 description = driver.find_element(By.TAG_NAME, "body").text[:2000] # Semplificato
 
-                job_data = {
-                    "title": title,
-                    "company": company,
-                    "location": location,
-                    "url": driver.current_url,
-                    "description": description
-                }
+                job = JobPosting(
+                    title=title,
+                    company=company,
+                    location=location,
+                    url=driver.current_url,
+                    description=description,
+                    source="linkedin",
+                    posted_at=datetime.now().strftime("%Y-%m-%d"),
+                    query=args.query,
+                )
 
-                if save_job(job_data, jobs_dir):
+                reason = rejection_reason(job)
+                if reason:
+                    print(f"     [SKIP] {reason}: {job.title}")
+                    continue
+
+
+                if save_job(job, jobs_dir):
+
                     saved_count += 1
                     print(f"     [SAVED] {title} at {company}")
                 else:

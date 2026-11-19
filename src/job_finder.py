@@ -10,7 +10,6 @@ protection (Cloudflare). For those, use `src/manual_adder.py`.
 """
 
 import argparse
-import re
 import time
 from pathlib import Path
 from datetime import datetime
@@ -18,145 +17,52 @@ import pandas as pd
 from jobspy import scrape_jobs
 
 from paths import ensure_profile
+from job_models import JobPosting
+from job_writer import save_job, filename_for
+from job_filters import rejection_reason
 
-NOISE_TITLE_KEYWORDS = [
-    "forklift", "driver", "die cutter", "stitcher", "shipping",
-    "receiving", "press operator", "apprentice", "warehouse",
-    "clinical account", "faculty", "professor", "postdoc",
-]
-
-ACCEPTED_LOCATIONS = [
-    "belgium", "belgië", "belgique", "belgien",
-    "brussels", "bruxelles", "brussel", "etterbeek", "ixelles", "elsene",
-    "schaerbeek", "schaarbeek", "woluwe", "anderlecht", "molenbeek",
-    "zaventem", "diegem", "vilvoorde", "machelen",
-    "leuven", "louvain", "mechelen", "malines",
-    "antwerp", "antwerpen", "anvers",
-    "ghent", "gent", "gand",
-    "namur", "namen",
-    "louvain-la-neuve", "lln",
-    "wavre", "waterloo", "braine-l'alleud", "nivelles",
-    "wallonia", "wallonie", "flanders", "vlaanderen",
-    "remote",
-]
-
-REJECTED_LOCATIONS = [
-    "united states", "usa", "u.s.", " wisconsin", " wisconsin,",
-    " milwaukee", " chicago", " california", " new york", " texas",
-    " florida", " boston", " seattle", " austin", " denver",
-    ", ca", ", ny", ", tx", ", wa", ", il", ", ma", ", fl",
-]
-
-NON_EU_REMOTE_MARKERS = [
-    "united states", "usa", "u.s.", " us,", ", us", "us -", "- us",
-    "canada", "mexico", "brazil", "argentina", "chile", "colombia",
-    "india", "pakistan", "bangladesh", "philippines", "indonesia",
-    "singapore", "malaysia", "vietnam", "thailand", "china",
-    "japan", "korea", "taiwan", "hong kong",
-    "australia", "new zealand",
-    "south africa", "nigeria", "kenya", "egypt", "morocco",
-    "israel", "turkey", "uae", "saudi arabia", "qatar",
-]
-
-def is_obvious_noise(title: str) -> bool:
-    t = title.lower()
-    return any(kw in t for kw in NOISE_TITLE_KEYWORDS)
-
-def is_wrong_location(location: str) -> bool:
-    if not location:
-        return False
-    loc = location.lower()
-    if any(r in loc for r in REJECTED_LOCATIONS):
-        return True
-    if not any(a in loc for a in ACCEPTED_LOCATIONS):
-        return True
-    return False
-
-def is_wrong_remote(location: str) -> bool:
-    if not location:
-        return False
-    loc = location.lower()
-    if "remote" not in loc:
-        return False
-    eu_markers = ["europe", " eu", "eu,", "eu ", "emea", "anywhere in europe"]
-    if any(m in loc for m in eu_markers):
-        return False
-    if any(m in loc for m in NON_EU_REMOTE_MARKERS):
-        return True
-    return False
-
-def sanitize_filename(name: str, max_length: int = 80) -> str:
-    name = re.sub(r'[<>:"/\\|?*]', "-", name)
-    name = re.sub(r"\s+", " ", name).strip().replace(" ", "_")
-    name = name.rstrip(". ")
-    if len(name) > max_length:
-        name = name[:max_length].rstrip("._- ")
-    return name or "unknown"
 
 def process_and_save_jobs(jobs_list: list[dict], query: str, jobs_dir: Path):
-    """Applies filters and saves unique jobs to disk."""
+    """Apply filters, then save unique jobs (rejected ones go to rejected/)."""
     rejected_dir = jobs_dir / "rejected"
 
-    def save_to_rejected(text, filename, reason):
+    def save_to_rejected(job: JobPosting, reason: str):
         folder = rejected_dir / reason
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / filename).write_text(text, encoding="utf-8")
+        (folder / filename_for(job)).write_text(job.to_txt(), encoding="utf-8")
 
     saved, skipped, failed = 0, 0, 0
 
-    for job in jobs_list:
-        title = str(job.get("title", "Unknown"))
-        company = str(job.get("company", "Unknown"))
-        location = str(job.get("location", ""))
-        url = str(job.get("url", ""))
-        description = str(job.get("description", "No description available."))
-        site = str(job.get("site", "unknown"))
-        posted = str(job.get("date_posted", datetime.now().strftime("%Y-%m-%d")))
-
-        full_text = (
-            f"Title: {title}\n"
-            f"Company: {company}\n"
-            f"Location: {location}\n"
-            f"URL: {url}\n"
-            f"Posted: {posted}\n"
-            f"Site: {site}\n"
-            f"Search query: {query}\n"
-            + "-" * 40 + "\n\n"
-            + description
+    for j in jobs_list:
+        job = JobPosting(
+            title=str(j.get("title", "Unknown")),
+            company=str(j.get("company", "Unknown")),
+            location=str(j.get("location", "")),
+            url=str(j.get("url", "")),
+            description=str(j.get("description", "No description available.")),
+            source=str(j.get("site", "unknown")),
+            posted_at=str(j.get("date_posted", datetime.now().strftime("%Y-%m-%d"))),
+            query=query,
         )
 
-        timestamp = datetime.now().strftime("%Y%m%d")
-        filename = f"{timestamp}_{sanitize_filename(company)}_{sanitize_filename(title)}.txt"
-        filepath = jobs_dir / filename
-
-        if len(str(filepath)) > 250:
-            filename = f"{timestamp}_{sanitize_filename(company)[:30]}_{sanitize_filename(title)[:30]}.txt"
-            filepath = jobs_dir / filename
-
-        if filepath.exists():
-            save_to_rejected(full_text, filename, "duplicate")
+        reason = rejection_reason(job)
+        if reason:
+            save_to_rejected(job, reason)
             skipped += 1
             continue
 
         try:
-            if is_wrong_location(location):
-                save_to_rejected(full_text, filename, "wrong_location")
-                skipped += 1
-                continue
-            if is_wrong_remote(location):
-                save_to_rejected(full_text, filename, "wrong_remote")
-                skipped += 1
-                continue
-            if is_obvious_noise(title):
-                save_to_rejected(full_text, filename, "noise")
-                skipped += 1
-                continue
-
-            filepath.write_text(full_text, encoding="utf-8")
-            saved += 1
+            result = save_job(job, jobs_dir)
         except OSError as e:
-            print(f"[WARN] could not save '{filename}': {e}")
+            print(f"[WARN] could not save: {e}")
             failed += 1
+            continue
+
+        if result is None:
+            save_to_rejected(job, "duplicate")
+            skipped += 1
+        else:
+            saved += 1
 
     return saved, skipped, failed
 
