@@ -22,7 +22,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, NoSuchElementException
 from webdriver_manager.chrome import ChromeDriverManager
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+from paths import ensure_profile
 
 # --- BRAVE path on MAC ---
 # Se Brave è installato diversamente, aggiorna questo percorso.
@@ -114,9 +114,8 @@ def main():
     parser.add_argument("--max_jobs", type=int, default=10, help="Max number of jobs to scrape")
     args = parser.parse_args()
 
-    profile_dir = ROOT_DIR / "profiles" / args.profile
+    profile_dir = ensure_profile(args.profile)
     jobs_dir = profile_dir / "jobs"
-    jobs_dir.mkdir(parents=True, exist_ok=True)
 
     # --- SETUP SELENIUM CON BRAVE ---
     options = Options()

@@ -17,7 +17,7 @@ from datetime import datetime
 import pandas as pd
 from jobspy import scrape_jobs
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+from paths import ensure_profile
 
 NOISE_TITLE_KEYWORDS = [
     "forklift", "driver", "die cutter", "stitcher", "shipping",
@@ -95,7 +95,6 @@ def sanitize_filename(name: str, max_length: int = 80) -> str:
 
 def process_and_save_jobs(jobs_list: list[dict], query: str, jobs_dir: Path):
     """Applies filters and saves unique jobs to disk."""
-    jobs_dir.mkdir(exist_ok=True)
     rejected_dir = jobs_dir / "rejected"
 
     def save_to_rejected(text, filename, reason):
@@ -188,13 +187,9 @@ def main():
     
     args = parser.parse_args()
 
-    # dynamic paths definitions
-    profile_dir = ROOT_DIR / "profiles" / args.profile
+    profile_dir = ensure_profile(args.profile)
     jobs_dir = profile_dir / "jobs"
     searches_file = profile_dir / "searches.txt"
-
-    # Create profile directory if it doesn't exist yet
-    profile_dir.mkdir(parents=True, exist_ok=True)
 
     if args.query:
         entries = [{"query": args.query, "location": args.location, "hours_old": args.hours}]

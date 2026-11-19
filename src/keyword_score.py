@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+from paths import ensure_profile
 
 KEYWORD_FAMILIES = [
     # --- Core data science / programming (weight 3) ---
@@ -157,7 +157,7 @@ def main():
     args = parser.parse_args()
 
     # --- DYNAMIC PATHS ---
-    profile_dir = ROOT_DIR / "profiles" / args.profile
+    profile_dir = ensure_profile(args.profile)
     jobs_dir = profile_dir / "jobs"
     outputs_dir = profile_dir / "outputs"
 

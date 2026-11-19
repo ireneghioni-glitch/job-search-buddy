@@ -14,12 +14,11 @@ Usage:
 
 import argparse
 import re
-from pathlib import Path
 from datetime import datetime
 import requests
 from bs4 import BeautifulSoup
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+from paths import ensure_profile
 
 def sanitize_filename(name: str, max_length: int = 80) -> str:
     name = re.sub(r'[<>:"/\\|?*]', "-", name)
@@ -62,9 +61,8 @@ def main():
     args = parser.parse_args()
 
     # Define dynamic paths
-    profile_dir = ROOT_DIR / "profiles" / args.profile
+    profile_dir = ensure_profile(args.profile)
     jobs_dir = profile_dir / "jobs"
-    jobs_dir.mkdir(parents=True, exist_ok=True)
     
     print(f"=== MANUAL JOB ADDER (Profile: {args.profile}) ===\n")
     

@@ -20,8 +20,7 @@ from datetime import datetime, timedelta
 from ollama_client import generate
 from profile_loader import load_profile
 from keyword_score import score_text as kw_score_text
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
+from paths import ensure_profile
 
 MODEL = "qwen3:8b"
 
@@ -558,13 +557,9 @@ def main():
     args = parser.parse_args()
 
     # --- DYNAMIC PATHS ---
-    profile_dir = ROOT_DIR / "profiles" / args.profile
+    profile_dir = ensure_profile(args.profile)
     jobs_dir = profile_dir / "jobs"
     outputs_dir = profile_dir / "outputs"
-    
-    # Create folders if they don't exist
-    jobs_dir.mkdir(parents=True, exist_ok=True)
-    outputs_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"[INFO] Profile: {args.profile}")
 
