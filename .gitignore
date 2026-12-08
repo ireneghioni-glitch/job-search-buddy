@@ -16,10 +16,11 @@ htmlcov/
 test_job_posting.py
 
 # Personal profile documents (sensitive data): ignore real .md, keep templates
+profiles/
 profiles/*/profile/*.md
 !profiles/*/profile/*.example.md
 profiles/*/searches.txt
-profiles/*/searches_state.json
+profiles/*/.searches_state.json
 
 # Operational artifacts per profile (created by scripts)
 profiles/*/jobs/
