@@ -19,6 +19,7 @@ test_job_posting.py
 profiles/*/profile/*.md
 !profiles/*/profile/*.example.md
 profiles/*/searches.txt
+profiles/*/searches_state.json
 
 # Operational artifacts per profile (created by scripts)
 profiles/*/jobs/
@@ -28,4 +29,10 @@ profiles/*/outputs/
 systematic_method_for_software_development.md
 
 # Ignore depricated code
-_archive/
+archive/
+
+# LinkedIn cookies
+.brave-profile/
+
+# privacy
+.brave-profile/
