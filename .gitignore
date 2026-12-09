@@ -29,8 +29,9 @@ profiles/*/outputs/
 # Ignore educational md files 
 systematic_method_for_software_development.md
 
-# Ignore depricated code
+# Ignore depricated code and useless chache dirs
 archive/
+.offline-markdown-preview/
 
 # LinkedIn cookies
 .brave-profile/
