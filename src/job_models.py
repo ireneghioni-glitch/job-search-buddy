@@ -14,6 +14,7 @@ class JobPosting:
     source: str = ""        # e.g. "indeed", "linkedin", "manual" (emitted as "Site:")
     posted_at: str = ""     # e.g. "2026-09-28" (emitted as "Posted:")
     query: str = ""         # search query that found it (emitted as "Search query:")
+    role: str = ""          # role that found it (emitted as "Role:")
 
     def to_txt(self) -> str:
         """Serialize to the .txt format expected by analyze_all.py."""
@@ -29,6 +30,8 @@ class JobPosting:
             lines.append(f"Site: {self.source}")
         if self.query:
             lines.append(f"Search query: {self.query}")
+        if self.role:
+            lines.append(f"Role: {self.role}")
         lines.append("-" * 40)
         lines.append("")
         lines.append(self.description.strip())

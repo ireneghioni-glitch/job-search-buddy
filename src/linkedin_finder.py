@@ -77,6 +77,22 @@ _UNIT_HOURS = {
     "year": 24 * 365,
 }
 
+# Scientific-domain keywords: a scraped job must mention at least one of these
+# to be kept. Filters out the generic "Data Scientist" roles at banks/consulting
+# firms that LinkedIn returns for scientific queries (loose keyword matching).
+# TODO: move to a per-profile config (Irene = chemistry/materials/pharma;
+# Giovanni would need agriculture/agronomy/remote-sensing terms instead).
+SCIENTIFIC_KEYWORDS = [
+    "chemist", "chemistry", "chemical", "cheminformatics", "chemometric", "biochem",
+    "materials", "polymer", "formulation", "coating", "rheology",
+    "pharma", "pharmaceutical", "drug", "biotech", "biolog", "life science",
+    "laborator", "molecular", "catalysis", "spectroscop", "chromatograph",
+    "nanotechnolog", "battery", "semiconductor",
+]
+
+# Roles whose scraped jobs must pass the scientific-domain filter.
+DOMAIN_FILTER_ROLES = {"data_scientist_scientific"}
+
 
 def human_delay(min_sec=2, max_sec=5):
     """Pause for a random interval to look like a human user."""
@@ -89,6 +105,15 @@ def find_text(driver, selector):
         return driver.find_element(By.CSS_SELECTOR, selector).text.strip()
     except NoSuchElementException:
         return ""
+
+
+def is_scientific(title, description):
+    """Return True if the job looks scientific (chemistry/materials/pharma).
+
+    Filters out generic "Data Scientist" roles at banks/consulting firms.
+    """
+    text = f"{title} {description}".lower()
+    return any(keyword in text for keyword in SCIENTIFIC_KEYWORDS)
 
 
 def load_searches(profile_dir, role):
@@ -300,6 +325,13 @@ def main():
                     human_delay(3, 6)
 
                     title, company, _loc, description = read_panel(driver, location)
+
+                    # Domain filter: skip non-scientific jobs, but only for the
+                    # roles that target scientific positions (not for generic DS).
+                    if args.role in DOMAIN_FILTER_ROLES and not is_scientific(title, description):
+                        print(f"  [{i}] [SKIP] not scientific: {title} at {company}")
+                        continue
+
                     posted_hours = extract_posted_hours(driver)
 
                     # Age filter (only when we know both the age and the cap).
@@ -321,6 +353,7 @@ def main():
                         source="linkedin",
                         posted_at=posted_at,
                         query=query,
+                        role=args.role,
                     )
 
                     reason = rejection_reason(job)

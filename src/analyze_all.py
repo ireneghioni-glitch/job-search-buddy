@@ -7,6 +7,12 @@ Batch analyzer for all job postings in the specific profile's jobs/ folder.
 Iterates over every .txt file in jobs/, analyzes each against the candidate
 profile using the local Ollama model, saves individual reports in outputs/,
 and generates a single summary report sorted by fit score.
+
+
+How to Run:
+-----------
+    - Quick mode (on all scraped jobs):
+      python src/analyze_all.py --profile irene --quick  
 """
 
 import shutil
@@ -22,7 +28,10 @@ from profile_loader import load_profile
 from keyword_score import score_text as kw_score_text
 from paths import ensure_profile
 
-MODEL = "qwen3:8b"
+MODEL_QUICK = "qwen2.5:3b"   # lighter/faster: used for more quick triage
+MODEL_FULL = "qwen2.5:7b"    # heavier: used for full/detailed analysis
+                             # initally qwen3:8b
+
 
 # ---------------------------------------------------------------------------
 # Prompts
@@ -71,18 +80,23 @@ One paragraph of justification.
 SYSTEM_PROMPT_QUICK = """You are a critical job search assistant. Score how well the candidate fits the job posting.
 
 Before scoring, check these RED FLAGS:
-1. Seniority mismatch: does the title say Staff, Principal, Senior, Lead, Director, Head?
-   The candidate has 3+ years of R&D experience and is currently transitioning into data roles.
-2. Experience years: does it require 5+ years of hands-on experience? The candidate has
+1. Seniority mismatch (HARD): does the title say Staff, Principal, Director, Head, VP?
+   These are 2+ levels above the candidate (3+ years R&D, transitioning to data).
+   -> score MUST be below 50.
+2. "Senior" in the title is a MILD flag, NOT a hard mismatch: it usually means 3-5 years,
+   which the candidate has in chemistry R&D. "Senior" in a chemistry/materials/R&D role
+   is fine; "Senior" in a data/software role is only a mild flag (~60-65).
+3. Experience years: does it require 5+ years of hands-on experience? The candidate has
    3+ years in chemistry R&D, not in software engineering or AI infrastructure.
-3. Degree field: does it require a degree in Computer Science or Electrical Engineering?
+4. Degree field: does it require a degree in Computer Science or Electrical Engineering?
    The candidate has a Master in Industrial Chemistry.
-4. Domain mismatch: does it require specialized engineering skills such as semiconductor,
+5. Domain mismatch: does it require specialized engineering skills such as semiconductor,
    GPU computing, OpenCL, Vulkan, CUDA, TensorRT, OpenVINO, MLIR, or ONNXRuntime?
    The candidate does not have these.
 
-If ANY red flag applies, the score MUST be below 50 and the recommendation MUST be
-WEAK FIT or SKIP.
+If ANY HARD red flag (Staff/Principal/Director/Head/VP, 5+ yrs in an unfamiliar domain,
+CS/EE degree, specialized engineering skills) applies, the score MUST be below 50 and
+the recommendation MUST be WEAK FIT or SKIP.
 
 Reply ONLY in this exact format, nothing else, no preamble:
 SCORE: <integer 0-100>
@@ -148,7 +162,7 @@ def prefilter_job(job_text: str, job_title: str) -> tuple:
         (["principal"], 15, "principal-level title"),
         (["director", "head of", "vp of", "vice president"], 10, "director/head-level title"),
         (["tech lead", "team lead", "engineering lead", "lead "], 30, "lead-level title"),
-        (["senior ", "sr. ", "sr "], 45, "senior-level title"),
+        (["senior ", "sr. ", "sr "], 65, "senior-level title (mild: 3-5 yrs is in reach)"),
         (["manager"], 40, "manager-level title"),
     ]
     for keywords, cap, label in seniority_rules:
@@ -292,7 +306,8 @@ def prefilter_job(job_text: str, job_title: str) -> tuple:
 def parse_job_header(text: str) -> dict:
     meta = {}
     labels = {"Title:": "title", "Company:": "company",
-              "URL:": "url", "Location:": "location"}
+              "URL:": "url", "Location:": "location",
+              "Posted:": "posted_at", "Role:": "role"}
     for line in text.splitlines()[:12]:
         for label, key in labels.items():
             if line.startswith(label):
@@ -341,8 +356,10 @@ def parse_full_response(text: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def analyze_one(job_path: Path, profile: str, outputs_dir: Path, quick: bool,
-                extra_files: list = None, strict: bool = False) -> dict:
+                extra_files: list = None, strict: bool = False,
+                model: str = MODEL_FULL) -> dict:
     job_text = job_path.read_text(encoding="utf-8")
+    kw = kw_score_text(job_text)   # deterministic keyword score
     header = parse_job_header(job_text)
     job_title = header.get("title", "")
 
@@ -376,7 +393,7 @@ def analyze_one(job_path: Path, profile: str, outputs_dir: Path, quick: bool,
             prompt = USER_TEMPLATE_FULL.format(profile=profile, job=job_text)
             system = SYSTEM_PROMPT_FULL
 
-        response = generate(MODEL, prompt, system=system, num_ctx=8192)
+        response = generate(model, prompt, system=system, num_ctx=8192)
         parsed = parse_quick_response(response) if quick else parse_full_response(response)
         
         if parsed.get("score") is not None:
@@ -412,6 +429,11 @@ def analyze_one(job_path: Path, profile: str, outputs_dir: Path, quick: bool,
         "company": header.get("company", "N/A"),
         "url": header.get("url", "N/A"),
         "location": header.get("location", "N/A"),
+        "role": header.get("role", "N/A"),
+        "posted_at": header.get("posted_at", "N/A"),
+        "keyword_score": kw["score"],
+        "keyword_hits": kw["positive_hits"],
+        "keyword_negatives": kw["negative_hits"],
         "score": parsed.get("score"),
         "recommendation": parsed.get("recommendation", "N/A"),
         "reason": parsed.get("reason", ""),
@@ -421,6 +443,7 @@ def analyze_one(job_path: Path, profile: str, outputs_dir: Path, quick: bool,
         "extra_files": extra_files or [],
         "prefilter": prefilter_info,
     }
+
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return meta
 
@@ -443,25 +466,9 @@ def should_skip(meta_path: Path, current_mode: str, strict: bool) -> bool:
 # Summary
 # ---------------------------------------------------------------------------
 
-def build_summary(outputs_dir: Path) -> Path:
-    metas = []
-    for p in sorted(outputs_dir.glob("*.meta.json")):
-        try:
-            metas.append(json.loads(p.read_text(encoding="utf-8")))
-        except Exception as e:
-            print(f"[WARN] could not read {p.name}: {e}")
-
-    metas.sort(key=lambda m: (m.get("score") is None, -(m.get("score") or 0)))
-
-    lines = [
-        "# Job search summary",
-        "",
-        f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
-        f"Total jobs analyzed: {len(metas)}",
-        "",
-        "| Score | KW | Rec | Company | Title | Prefilter | File |",
-        "|------:|---:|-----|---------|-------|-----------|------|",
-    ]
+def _format_rows(metas):
+    """Return markdown table rows (per-role style) for a list of meta dicts."""
+    rows = []
     for m in metas:
         score = m.get("score")
         score_s = str(score) if score is not None else "?"
@@ -479,29 +486,82 @@ def build_summary(outputs_dir: Path) -> Path:
         else:
             pre_s = "-"
         fname = m.get("job_file", "N/A")
-        lines.append(f"| {score_s} | {kw_s} | {rec} | {company} | {title} | {pre_s} | `{fname}` |")
+        rows.append(f"| {score_s} | {kw_s} | {rec} | {company} | {title} | {pre_s} | `{fname}` |")
+    return rows
 
-    lines += [
+
+def build_summary(outputs_dir: Path, top: int = 10, days: int = 14) -> list:
+    """Write one summary per role + a master summary of the top jobs."""
+    metas = []
+    for p in sorted(outputs_dir.glob("*.meta.json")):
+        try:
+            metas.append(json.loads(p.read_text(encoding="utf-8")))
+        except Exception as e:
+            print(f"[WARN] could not read {p.name}: {e}")
+
+    by_role = {}
+    for m in metas:
+        role = (m.get("role") or "unknown").replace("/", "-")
+        by_role.setdefault(role, []).append(m)
+
+    outputs = []
+
+    # --- Per-role summaries ---
+    for role, role_metas in sorted(by_role.items()):
+        role_metas.sort(key=lambda m: (m.get("score") is None, -(m.get("score") or 0)))
+        lines = [
+            f"# Summary — role: {role}",
+            "",
+            f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            f"Jobs: {len(role_metas)}",
+            "",
+            "| Score | KW | Rec | Company | Title | Prefilter | File |",
+            "|------:|---:|-----|---------|-------|-----------|------|",
+        ]
+        lines += _format_rows(role_metas)
+        out = outputs_dir / f"_summary_{role}.md"
+        out.write_text("\n".join(lines), encoding="utf-8")
+        outputs.append(out)
+
+    # --- Master summary: top N from the last `days` days ---
+    cutoff = datetime.now() - timedelta(days=days)
+    recent = []
+    for m in metas:
+        posted = m.get("posted_at", "")
+        try:
+            if datetime.strptime(posted, "%Y-%m-%d") >= cutoff:
+                recent.append(m)
+        except (ValueError, TypeError):
+            recent.append(m)  # date unknown -> include
+    recent.sort(key=lambda m: (m.get("score") is None, -(m.get("score") or 0)))
+    recent = recent[:top]
+
+    lines = [
+        f"# Master summary — top {len(recent)} (last {days} days)",
         "",
-        "## How to read this",
+        f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
         "",
-        "- **STRONG FIT**: apply immediately, tailor CV.",
-        "- **GOOD FIT**: apply, tailor CV.",
-        "- **WORTH APPLYING WITH TAILORING**: apply only if genuinely interested.",
-        "- **WEAK FIT**: probably skip.",
-        "- **SKIP**: do not apply.",
-        "",
-        "**Prefilter column**:",
-        "- `-`: no pre-filter applied (strict mode off).",
-        "- `flag`: a red flag was detected but score was not capped (borderline).",
-        "- `cap N`: score was capped at N by the pre-filter.",
-        "- `SKIP`: job was skipped without an LLM call (obvious mismatch).",
-        "",
+        "| Score | KW | Rec | Role | Company | Title | Posted | File |",
+        "|------:|---:|-----|------|---------|-------|--------|------|",
     ]
+    for m in recent:
+        score = m.get("score")
+        score_s = str(score) if score is not None else "?"
+        kw_s = str(m.get("keyword_score", "-"))
+        rec = (m.get("recommendation") or "N/A")
+        role = (m.get("role") or "N/A").replace("|", "-")
+        company = (m.get("company") or "N/A").replace("|", "-")
+        title = (m.get("title") or "N/A").replace("|", "-")
+        posted = (m.get("posted_at") or "N/A")
+        fname = m.get("job_file", "N/A")
+        lines.append(f"| {score_s} | {kw_s} | {rec} | {role} | {company} | {title} | {posted} | `{fname}` |")
 
-    out = outputs_dir / "_summary.md"
+    out = outputs_dir / "_summary_master.md"
     out.write_text("\n".join(lines), encoding="utf-8")
-    return out
+    outputs.append(out)
+
+    return outputs
+
 
 def cleanup_old_jobs(jobs_dir: Path, outputs_dir: Path, days: int = 30):
     cutoff = datetime.now() - timedelta(days=days)
@@ -554,6 +614,15 @@ def main():
                         help="Additional profile files to include in the prompt.")
     parser.add_argument("--kw-threshold", type=int, default=None,
                         help="Skip LLM analysis for jobs whose keyword_score is below this threshold.")
+    parser.add_argument("--model", default=None,
+                        help="Override the model (default: quick->qwen3:4b, full->qwen3:8b).")
+    parser.add_argument("--top", type=int, default=10,
+                        help="Top N jobs to show in the master summary.")
+    parser.add_argument("--days", type=int, default=14,
+                        help="Only include jobs posted in the last N days in the master.")
+    parser.add_argument("--min-score", type=int, default=None,
+                        help="Only analyze jobs whose existing quick score is >= this.")
+
     args = parser.parse_args()
 
     # --- DYNAMIC PATHS ---
@@ -567,8 +636,9 @@ def main():
     cleanup_old_jobs(jobs_dir=jobs_dir, outputs_dir=outputs_dir, days=30)
 
     if args.summary_only:
-        path = build_summary(outputs_dir)
-        print(f"[DONE] summary written to {path}")
+        paths = build_summary(outputs_dir, top=args.top, days=args.days)
+        for p in paths:
+            print(f"[DONE] summary written to {p}")
         return
 
     if not jobs_dir.exists():
@@ -593,6 +663,21 @@ def main():
         job_files = kept
         print(f"[INFO] keyword pre-filter: {before} -> {len(job_files)} files (KW >= {args.kw_threshold})")
 
+    # Score filter: reuse the score already stored in .meta.json from a quick run.
+    if args.min_score is not None:
+        before = len(job_files)
+        kept = []
+        for p in job_files:
+            meta_path = outputs_dir / f"{p.stem}.meta.json"
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if (meta.get("score") is not None) and (meta["score"] >= args.min_score):
+                    kept.append(p)
+            except Exception:
+                pass  # no meta yet -> skip
+        job_files = kept
+        print(f"[INFO] score pre-filter: {before} -> {len(job_files)} files (score >= {args.min_score})")
+
     if args.limit:
         job_files = job_files[:args.limit]
 
@@ -601,8 +686,11 @@ def main():
         return
 
     mode = "quick" if args.quick else "full"
+    model = args.model or (MODEL_QUICK if args.quick else MODEL_FULL)
     print(f"[INFO] {len(job_files)} job files to analyze.")
     print(f"[INFO] mode: {mode}{' + strict' if args.strict else ''}")
+    print(f"[INFO] model: {model}")
+
     if args.extra_files:
         print(f"[INFO] extra profile files: {', '.join(args.extra_files)}")
     
@@ -626,7 +714,7 @@ def main():
         print(f"[{i}/{len(job_files)}] [RUN ] {job_path.name}")
         try:
             meta = analyze_one(job_path, profile, outputs_dir=outputs_dir, 
-                               quick=args.quick, extra_files=args.extra_files, strict=args.strict)
+                               quick=args.quick, extra_files=args.extra_files, strict=args.strict, model=model)
             note = ""
             pre = meta.get("prefilter", {})
             if pre.get("skip"):
@@ -646,8 +734,9 @@ def main():
     print(f"\n[DONE] analyzed={n_done}, skipped={n_skipped}, "
           f"prefiltered={n_prefiltered}, failed={n_failed}")
 
-    summary_path = build_summary(outputs_dir)
-    print(f"[DONE] summary written to {summary_path}")
+    summary_paths = build_summary(outputs_dir, top=args.top, days=args.days)
+    for p in summary_paths:
+        print(f"[DONE] summary written to {p}")
 
 if __name__ == "__main__":
     main()
